@@ -194,6 +194,12 @@
       document.head.appendChild(link);
     })();
   </script>
+<style>
+  /* ?embed=1：ポートフォリオなどに埋め込むとき、星座だけを全面に出す */
+  html.embed header, html.embed #portfolio-banner, html.embed footer, html.embed #view-mapping > div:first-child{display:none!important}
+  html.embed main{max-width:none;padding:0}
+  html.embed #map-container{height:100vh;min-height:0;border:0}
+</style>
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -696,8 +702,10 @@
 
     /* ================= 認証・データ ================= */
     async function initApp() {
-      const portfolioId = new URLSearchParams(location.search).get('portfolio');
+      const params = new URLSearchParams(location.search);
+      const portfolioId = params.get('portfolio');
       if (portfolioId) enterPortfolioMode();
+      if (portfolioId && params.get('embed') === '1') document.documentElement.classList.add('embed');
       try {
         await loadFirebase();
         app = initializeApp(firebaseConfig);
@@ -707,6 +715,8 @@
         if (portfolioId) {
           await loadPortfolio(portfolioId);
           renderAll();
+          const view = params.get('view') || (params.get('embed') === '1' ? 'constellation' : '');
+          if (view === 'constellation' || view === 'mapping') switchTab('mapping');
           return;
         }
         onAuthStateChanged(auth, async (user) => {
@@ -715,6 +725,7 @@
           if (currentUser) await syncLocalToCloud();
           await loadData();
           renderAll();
+          if (currentUser) checkLiveShare();
         });
       } catch (e) {
         console.error('Firebase init error:', e);
@@ -856,16 +867,48 @@
     async function cloudSet(col, id, data) {
       saveLocal();
       if (!canWriteCloud()) return;
-      try { await setDoc(doc(db, 'users', currentUser.uid, col, id), clean(data)); }
+      try { await setDoc(doc(db, 'users', currentUser.uid, col, id), clean(data)); scheduleLive(); }
       catch (e) { console.error(e); showToast('クラウドへの保存に失敗しました', 'error'); }
     }
     async function cloudDelete(col, id) {
       saveLocal();
       if (!canWriteCloud()) return;
-      try { await deleteDoc(doc(db, 'users', currentUser.uid, col, id)); }
+      try { await deleteDoc(doc(db, 'users', currentUser.uid, col, id)); scheduleLive(); }
       catch (e) { console.error(e); showToast('クラウドからの削除に失敗しました', 'error'); }
     }
     const linkId = (l) => `${l.source}_${l.target}`;
+
+    /* ================= ライブ共有 =================
+       share で作るリンクは portfolios/live-<uid> の1つだけ。
+       一度共有すると、本・線・フレーズを変えるたびにこの共有データも自動で最新に更新される
+       （ポートフォリオサイトの「関心領域」はこれを埋め込んでいる）。 */
+    const liveId = () => currentUser ? `live-${currentUser.uid}` : '';
+    function livePayload() {
+      let payload = {
+        books: state.books, links: state.links, phrases: state.phrases,
+        ownerUid: currentUser.uid, ownerName: currentUser.displayName || '', updatedAt: Date.now()
+      };
+      // Firestoreの1ドキュメント上限(1MB)対策: 大きすぎる場合はアップロード画像の表紙を外す
+      if (JSON.stringify(payload).length > 900000)
+        payload = { ...payload, books: payload.books.map(b => b.spineUrl ? { ...b, spineUrl: '' } : b) };
+      if (JSON.stringify(payload).length > 900000)
+        payload = { ...payload, books: payload.books.map(b => b.coverUrl && b.coverUrl.startsWith('data:') ? { ...b, coverUrl: '' } : b) };
+      return clean(payload);
+    }
+    async function writeLive() {
+      if (!canWriteCloud()) return;
+      await setDoc(doc(db, 'portfolios', liveId()), livePayload());
+    }
+    async function checkLiveShare() {
+      try {
+        const snap = await getDoc(doc(db, 'portfolios', liveId()));
+        state.liveShare = snap.exists();
+        if (state.liveShare) await writeLive();
+      } catch (e) { console.error('live share check', e); }
+    }
+    const scheduleLive = debounce(() => {
+      if (state.liveShare) writeLive().catch(e => console.error('live share update', e));
+    }, 2500);
 
     /* ================= 描画まとめ ================= */
     function renderAll() {
@@ -1576,22 +1619,12 @@
     async function shareCollection() {
       if (!currentUser) { showToast('本棚を共有するにはログインしてください', 'error'); return; }
       if (!state.books.length) { showToast('共有する本がありません', 'error'); return; }
-      if (!confirm('現在の本棚・感想メモ・フレーズを、リンクを知っている人が閲覧できる形で共有します。よろしいですか？')) return;
+      if (!confirm('本棚・感想メモ・フレーズを、リンクを知っている人が閲覧できる形で共有します。\n共有したあとも、本を追加・編集するたびに共有先は自動で最新になります。よろしいですか？')) return;
       showToast('共有リンクを作成しています…', 'info');
       try {
-        const id = generateId() + generateId();
-        let payload = {
-          books: state.books, links: state.links, phrases: state.phrases,
-          ownerUid: currentUser.uid, ownerName: currentUser.displayName || '', createdAt: Date.now()
-        };
-        // Firestoreの1ドキュメント上限(1MB)対策: 大きすぎる場合はアップロード画像の表紙を外す
-        if (JSON.stringify(payload).length > 900000) {
-          payload = { ...payload, books: payload.books.map(b => b.spineUrl ? { ...b, spineUrl: '' } : b) };
-        }
-        if (JSON.stringify(payload).length > 900000) {
-          payload = { ...payload, books: payload.books.map(b => b.coverUrl && b.coverUrl.startsWith('data:') ? { ...b, coverUrl: '' } : b) };
-        }
-        await setDoc(doc(db, 'portfolios', id), clean(payload));
+        const id = liveId();
+        await writeLive();
+        state.liveShare = true;
         const url = location.href.split('?')[0] + '?portfolio=' + id;
         if (navigator.share && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
           try { await navigator.share({ title: 'hondana — my collection', url }); return; } catch {}
@@ -1674,20 +1707,31 @@
       }
       grid.innerHTML = guides;
 
+      // 本（表紙＋題名）を1つの箱とみなし、箱どうしが重ならない位置に置く。
+      // 本来の位置（ジャンルの帯×読んだ時期）から近い順に、横長のらせん状に空きを探す。
       const coords = {};
-      books.forEach(b => {
+      const BW = 124, BH = 100;           // 箱の大きさ（題名の幅・表紙＋題名の高さ）
+      const band = lane / 2 - BH / 2;     // ジャンルの帯からはみ出さない上下の幅
+      const placed = [];
+      const isFree = (x, y) => placed.every(p => Math.abs(p.x - x) >= BW || Math.abs(p.y - y) >= BH);
+      const order = [...books].sort((a, b) => a.time - b.time || String(a.id).localeCompare(String(b.id)));
+      order.forEach(b => {
         const gi = genres.indexOf(b.g);
-        let x = padX + (b.time - minT) / range * (W - padX * 2);
-        let y = padY + gi * lane + ((hashStr(b.id) % 100) - 50);
-        for (let iter = 0; iter < 50; iter++) {
-          let hit = false;
-          for (const id in coords) {
-            const dx = x - coords[id].x, dy = y - coords[id].y, dist = Math.hypot(dx, dy);
-            if (dist < 92) { hit = true; const a = dist === 0 ? (hashStr(b.id + iter) % 628) / 100 : Math.atan2(dy, dx); x += Math.cos(a) * 15; y += Math.sin(a) * 15; }
+        const laneY = padY + gi * lane;
+        const x0 = padX + (b.time - minT) / range * (W - padX * 2);
+        const y0 = laneY + ((hashStr(b.id) % 60) - 30);
+        let x = x0, y = y0, found = false;
+        for (const keepBand of [true, false]) {
+          for (let k = 0; k < 4000 && !found; k++) {
+            const r = 9 * Math.sqrt(k), a = k * 2.39996;
+            const cx = clamp(x0 + r * Math.cos(a) * 1.8, 60, W - 60);
+            const cy = clamp(y0 + r * Math.sin(a), 60, H - 60);
+            if (keepBand && Math.abs(cy - laneY) > band) continue;
+            if (isFree(cx, cy)) { x = cx; y = cy; found = true; }
           }
-          if (!hit) break;
+          if (found) break;
         }
-        x = clamp(x, 50, W - 50); y = clamp(y, 60, H - 60);
+        placed.push({ x, y });
         coords[b.id] = { x, y };
         const isSrc = state.isConnectMode && state.connectSourceId === b.id;
         nodes.insertAdjacentHTML('beforeend', `
@@ -1697,6 +1741,16 @@
           </div>`);
       });
 
+      // 最初に開いたときは、本が集まっているあたりを画面の中央に出す
+      if (!state.mapCentered && placed.length) {
+        state.mapCentered = true;
+        const xs = placed.map(p => p.x), ys = placed.map(p => p.y);
+        const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+        requestAnimationFrame(() => {
+          mapContainer.scrollLeft = Math.max(0, cx - mapContainer.clientWidth / 2);
+          mapContainer.scrollTop = Math.max(0, cy - mapContainer.clientHeight / 2);
+        });
+      }
       const ns = 'http://www.w3.org/2000/svg';
       state.links.forEach(link => {
         const s = coords[link.source], t = coords[link.target];
