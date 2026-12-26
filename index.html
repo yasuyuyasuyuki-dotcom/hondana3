@@ -164,6 +164,11 @@
     /* ===== マップ ===== */
     .bg-chart { background-color: #fafafa; background-image: radial-gradient(rgba(17,17,17,.12) 1px, transparent 1px); background-size: 28px 28px; }
     #map-container { touch-action: none; }
+    /* 星座の拡大・縮小ボタン */
+    .map-zoom{position:absolute;right:12px;bottom:12px;z-index:30;display:flex;flex-direction:column;gap:4px}
+    .map-zoom button{min-width:34px;height:30px;padding:0 6px;font-size:13px;line-height:1;color:#111;background:rgba(255,255,255,.92);border:1px solid #d0d0d0;cursor:pointer}
+    .map-zoom button[data-zoom="fit"]{font-size:10px;letter-spacing:.08em}
+    .map-zoom button:hover{border-color:#111}
 
     /* ===== セレンディピティ ===== */
     .floating-phrase {
@@ -367,12 +372,19 @@
           <button id="btn-connect-mode" class="link-tab">Connect — Off</button>
         </div>
       </div>
+      <div class="map-wrap" style="position:relative">
+      <div class="map-zoom" aria-label="拡大・縮小">
+        <button type="button" data-zoom="in" aria-label="拡大">＋</button>
+        <button type="button" data-zoom="out" aria-label="縮小">－</button>
+        <button type="button" data-zoom="fit" aria-label="全体を表示">全体</button>
+      </div>
       <div id="map-container" class="relative bg-chart overflow-auto cursor-grab border hair h-[calc(100vh-280px)] min-h-[460px]">
         <div id="map-content" class="relative min-w-[1000px] min-h-[600px]">
           <div id="map-grid" class="absolute inset-0 pointer-events-none"></div>
           <svg id="map-svg" class="absolute inset-0 w-full h-full"></svg>
           <div id="map-nodes" class="absolute inset-0 w-full h-full pointer-events-none"></div>
         </div>
+      </div>
       </div>
     </section>
 
@@ -1668,6 +1680,39 @@
     mapContainer.addEventListener('touchstart', (e) => { if (e.target.closest('.map-node')) return; startDrag(e.touches[0].pageX, e.touches[0].pageY); }, { passive: true });
     mapContainer.addEventListener('touchmove', (e) => { if (!isDraggingMap) return; e.preventDefault(); moveDrag(e.touches[0].pageX, e.touches[0].pageY); }, { passive: false });
     mapContainer.addEventListener('touchend', () => { isDraggingMap = false; });
+
+    // 拡大・縮小：星座全体（#map-content）を CSS の zoom で拡げ縮めする。見ている中心は保つ
+    let mapZoom = 1;
+    function setMapZoom(z, cx, cy) {
+      const content = $('map-content');
+      const old = mapZoom;
+      mapZoom = clamp(z, 0.25, 2.5);
+      const r = mapContainer.getBoundingClientRect();
+      const px = cx ?? r.width / 2, py = cy ?? r.height / 2;
+      const ux = (mapContainer.scrollLeft + px) / old, uy = (mapContainer.scrollTop + py) / old;
+      content.style.zoom = mapZoom;
+      mapContainer.scrollLeft = ux * mapZoom - px;
+      mapContainer.scrollTop = uy * mapZoom - py;
+    }
+    function fitMapZoom() {
+      const content = $('map-content');
+      const w = parseFloat(content.style.width) || content.scrollWidth, h = parseFloat(content.style.height) || content.scrollHeight;
+      setMapZoom(Math.min(mapContainer.clientWidth / w, mapContainer.clientHeight / h));
+      mapContainer.scrollLeft = 0; mapContainer.scrollTop = 0;
+    }
+    document.querySelector('.map-zoom').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-zoom]'); if (!b) return;
+      if (b.dataset.zoom === 'in') setMapZoom(mapZoom * 1.25);
+      else if (b.dataset.zoom === 'out') setMapZoom(mapZoom / 1.25);
+      else fitMapZoom();
+    });
+    // Ctrl（Mac は ⌘ やトラックパッドのピンチ）＋ホイールでも拡大・縮小
+    mapContainer.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const r = mapContainer.getBoundingClientRect();
+      setMapZoom(mapZoom * Math.exp(-e.deltaY * 0.002), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
 
     function getBookTime(b) {
       for (const d of [b.endDate, b.startDate]) { const t = d ? new Date(d).getTime() : NaN; if (!isNaN(t)) return t; }
