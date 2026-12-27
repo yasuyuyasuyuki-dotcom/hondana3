@@ -898,7 +898,12 @@
     function livePayload() {
       let payload = {
         books: state.books, links: state.links, phrases: state.phrases,
-        ownerUid: currentUser.uid, ownerName: currentUser.displayName || '', updatedAt: Date.now()
+        ownerUid: currentUser.uid, ownerName: currentUser.displayName || '', updatedAt: Date.now(),
+        // ポートフォリオの About に出す「いま読んでいる本」。軽く読めるよう、表紙は小さいものだけ持つ
+        nowReading: state.books.filter(b => b.status === 'reading')
+          .sort((x, y) => String(y.startDate || '').localeCompare(String(x.startDate || '')))
+          .map(b => ({ title: b.title || '', author: b.author || '', pct: pct(b), startDate: b.startDate || '',
+            cover: b.coverUrl && b.coverUrl.length < 60000 ? b.coverUrl : '' }))
       };
       // Firestoreの1ドキュメント上限(1MB)対策: 大きすぎる場合はアップロード画像の表紙を外す
       if (JSON.stringify(payload).length > 900000)
